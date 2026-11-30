@@ -584,7 +584,7 @@
 
           <div class="form-group" id="grp-mercs" style="margin-top: 1.25rem; border-top: 1px solid var(--border); padding-top: 1rem;">
             <label>Entsatzspieler / Milizen</label>
-            <input type="text" id="proto-mercs" value="/" autocomplete="off" oninput="updateOutput()">
+            <textarea id="proto-mercs" rows="3" autocomplete="off" placeholder="Einen Namen pro Zeile eingeben (oder /)" oninput="updateOutput()">/</textarea>
           </div>
         </div>
 
@@ -2745,8 +2745,9 @@ function buildBBCodeFromData(dataObj) {
   bb += (presentList.length ? presentList.join("\n") : "/") + "\n\n";
   bb += `[b][i]In Summe:[/i][/b] ${presentList.length}\n\n`;
 
+  const cleanMercs = (mercs || "").trim() || "/";
   bb += `[size=90][b][color=#804000]Entsatzspieler des Heeres, Landwehrmänner & Milizen:[/color][/b][/size]\n`;
-  bb += `${mercs}\n\n`;
+  bb += `${cleanMercs}\n\n`;
 
   bb += `[size=110][b][color=#008080]Abgemeldete Mitspieler:[/color][/size][/b]\n`;
   bb += (excusedList.length ? excusedList.join("\n") : "/") + "\n\n";
