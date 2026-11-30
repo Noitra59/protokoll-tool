@@ -1886,15 +1886,15 @@ function updateEditorModeIndicator() {
   const cancelBtn = document.getElementById("btn-cancel-edit");
   if (!banner) return;
 
+  const textSpan = banner.querySelector("span");
   if (editId) {
     banner.className = "mode-indicator edit";
-    banner.innerHTML = `<span>✏️ Modus: Vorhandenes Protokoll wird bearbeitet</span>`;
-    banner.appendChild(cancelBtn);
-    cancelBtn.style.display = "inline-block";
+    if (textSpan) textSpan.textContent = "✏️ Modus: Vorhandenes Protokoll wird bearbeitet";
+    if (cancelBtn) cancelBtn.style.display = "inline-block";
   } else {
     banner.className = "mode-indicator new";
-    banner.innerHTML = `<span>✨ Modus: Neues Protokoll erstellen</span>`;
-    cancelBtn.style.display = "none";
+    if (textSpan) textSpan.textContent = "✨ Modus: Neues Protokoll erstellen";
+    if (cancelBtn) cancelBtn.style.display = "none";
   }
 }
 
@@ -1914,20 +1914,15 @@ function updateTkEditorModeIndicator() {
   const cancelBtn = document.getElementById("btn-cancel-tk-edit");
   if (!banner) return;
 
+  const textSpan = banner.querySelector("span");
   if (editId) {
     banner.className = "mode-indicator edit";
-    banner.innerHTML = `<span>✏️ Modus: Vorhandener Teamkill-Eintrag wird bearbeitet</span>`;
-    if (cancelBtn) {
-      banner.appendChild(cancelBtn);
-      cancelBtn.style.display = "inline-block";
-    }
+    if (textSpan) textSpan.textContent = "✏️ Modus: Vorhandener Teamkill-Eintrag wird bearbeitet";
+    if (cancelBtn) cancelBtn.style.display = "inline-block";
   } else {
     banner.className = "mode-indicator new";
-    banner.innerHTML = `<span>✨ Modus: Neue Teamkills erfassen</span>`;
-    if (cancelBtn) {
-      banner.appendChild(cancelBtn);
-      cancelBtn.style.display = "none";
-    }
+    if (textSpan) textSpan.textContent = "✨ Modus: Neue Teamkills erfassen";
+    if (cancelBtn) cancelBtn.style.display = "none";
   }
 }
 
@@ -3108,7 +3103,9 @@ function editProtocol(id) {
   onFormatChange(false);
   updateEditorModeIndicator();
 
-  switchTab('editor', document.querySelector("nav button"));
+  const editorTabBtn = document.querySelector("nav button[onclick*=\"switchTab('editor'\"]") || document.querySelector("nav button");
+  switchTab('editor', editorTabBtn);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
   showToast("Protokoll zum Bearbeiten geladen.");
 }
 
