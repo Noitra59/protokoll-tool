@@ -1226,19 +1226,24 @@ const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbweeJaENqdUkT
 
 const AUTH_STORAGE_KEY = "kk_protocol_app_password_v1";
 let isEditorAuthenticated = false;
+let currentSessionPassword = "";
+
+// Alte gespeicherte Passwörter aus dem dauerhaften Browser-Speicher entfernen,
+// damit beim Neuladen der Seite immer eine frische Anmeldung erforderlich ist.
+try {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+  sessionStorage.removeItem(AUTH_STORAGE_KEY);
+} catch (e) {}
 
 function getStoredAppPassword() {
-  try {
-    return localStorage.getItem(AUTH_STORAGE_KEY) || "";
-  } catch (e) {
-    return "";
-  }
+  return currentSessionPassword || "";
 }
 
 function setStoredAppPassword(pw) {
+  currentSessionPassword = pw || "";
   try {
-    if (pw) localStorage.setItem(AUTH_STORAGE_KEY, pw);
-    else localStorage.removeItem(AUTH_STORAGE_KEY);
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
   } catch (e) {}
 }
 
