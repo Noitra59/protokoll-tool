@@ -615,9 +615,10 @@
         <div class="card" style="position: sticky; top: 1rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">
             <h2 style="border:none; margin:0; padding:0;">4. Fertiges Protokoll</h2>
-            <div style="display:flex; gap:0.5rem;">
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap; justify-content:flex-end;">
               <button class="btn btn-secondary btn-sm" onclick="copyBBCode()">📋 BBCode kopieren</button>
-              <button class="btn btn-success btn-sm" onclick="saveProtocol()">☁️ Speichern & Sync</button>
+              <button class="btn btn-secondary btn-sm" id="btn-save-as-new" style="display:none;" onclick="saveAsNewProtocol()">✨ Als neues Protokoll speichern</button>
+              <button class="btn btn-success btn-sm" id="btn-save-protocol" onclick="saveProtocol()">☁️ Speichern & Sync</button>
             </div>
           </div>
 
@@ -1884,6 +1885,7 @@ function updateEditorModeIndicator() {
   const editId = document.getElementById("edit-protocol-id").value;
   const banner = document.getElementById("editor-mode-banner");
   const cancelBtn = document.getElementById("btn-cancel-edit");
+  const saveAsNewBtn = document.getElementById("btn-save-as-new");
   if (!banner) return;
 
   const textSpan = banner.querySelector("span");
@@ -1891,10 +1893,12 @@ function updateEditorModeIndicator() {
     banner.className = "mode-indicator edit";
     if (textSpan) textSpan.textContent = "✏️ Modus: Vorhandenes Protokoll wird bearbeitet";
     if (cancelBtn) cancelBtn.style.display = "inline-block";
+    if (saveAsNewBtn) saveAsNewBtn.style.display = "inline-flex";
   } else {
     banner.className = "mode-indicator new";
     if (textSpan) textSpan.textContent = "✨ Modus: Neues Protokoll erstellen";
     if (cancelBtn) cancelBtn.style.display = "none";
+    if (saveAsNewBtn) saveAsNewBtn.style.display = "none";
   }
 }
 
@@ -2829,8 +2833,12 @@ function copyBBCode() {
   showToast("BBCode in die Zwischenablage kopiert!");
 }
 
-async function saveProtocol() {
+let isSavingProtocol = false;
+
+async function saveProtocol(forceNew = false) {
   if (!ensureCanEdit("Das Speichern von Protokollen")) return;
+  if (isSavingProtocol) return;
+
   const formatEl = document.getElementById("proto-format");
   if (!formatEl) return;
   const fmtKey = formatEl.value;
@@ -2838,7 +2846,7 @@ async function saveProtocol() {
   const cfg = tpls[fmtKey];
   const unit = cfg ? cfg.unit : "napo";
   const editProtoIdEl = document.getElementById("edit-protocol-id");
-  const editId = editProtoIdEl ? editProtoIdEl.value : "";
+  const editId = (!forceNew && editProtoIdEl) ? editProtoIdEl.value.trim() : "";
 
   const attendanceSnapshot = {};
   (appData.members || []).filter(m => m.active && isMemberEligibleForEventUnit(m, unit)).forEach(m => {
@@ -2853,8 +2861,13 @@ async function saveProtocol() {
   }
   const cleanDate = rawSaveDate.includes("T") ? rawSaveDate.split("T")[0] : rawSaveDate.slice(0, 10);
 
+  const targetId = editId || ("proto_" + Date.now() + "_" + Math.floor(Math.random() * 1000));
+  if (editProtoIdEl) {
+    editProtoIdEl.value = targetId;
+  }
+
   const protocolObj = {
-    id: editId || "proto_" + Date.now(),
+    id: targetId,
     format: fmtKey,
     date: cleanDate,
     leader: document.getElementById("proto-leader").value,
@@ -2880,23 +2893,41 @@ async function saveProtocol() {
 
   if (!appData.protocols) appData.protocols = [];
 
-  if (editId) {
-    const idx = appData.protocols.findIndex(p => String(p.id) === String(editId));
-    if (idx !== -1) {
-      appData.protocols[idx] = protocolObj;
-    } else {
-      appData.protocols.unshift(protocolObj);
-    }
+  const idx = appData.protocols.findIndex(p => String(p.id) === String(targetId));
+  if (idx !== -1) {
+    appData.protocols[idx] = protocolObj;
   } else {
     appData.protocols.unshift(protocolObj);
   }
 
   appData.protocols.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-
-  await saveToCloud();
-  updateStatsYearDropdown();
   updateEditorModeIndicator();
-  showToast("Protokoll gespeichert & in Google Sheets synchronisiert!");
+
+  isSavingProtocol = true;
+  const saveBtn = document.getElementById("btn-save-protocol");
+  const saveAsNewBtn = document.getElementById("btn-save-as-new");
+  if (saveBtn) saveBtn.disabled = true;
+  if (saveAsNewBtn) saveAsNewBtn.disabled = true;
+
+  try {
+    await saveToCloud();
+    updateStatsYearDropdown();
+    if (forceNew) {
+      showToast("Als neues Protokoll gespeichert & synchronisiert!");
+    } else if (editId) {
+      showToast("Protokoll aktualisiert & synchronisiert!");
+    } else {
+      showToast("Protokoll gespeichert & in Google Sheets synchronisiert!");
+    }
+  } finally {
+    isSavingProtocol = false;
+    if (saveBtn) saveBtn.disabled = false;
+    if (saveAsNewBtn) saveAsNewBtn.disabled = false;
+  }
+}
+
+async function saveAsNewProtocol() {
+  await saveProtocol(true);
 }
 
 function updateHistoryBadge() {
