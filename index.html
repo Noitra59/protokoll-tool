@@ -706,6 +706,11 @@
         <h2 style="border:none; margin:0; padding:0;">Gespeicherte Protokolle</h2>
         <div style="display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap;">
           <div style="display:flex; gap:0.4rem; align-items:center;">
+            <label for="xobor-archive-file-input" class="btn btn-sm btn-secondary" style="margin:0; cursor:pointer;" title="Xobor-Archiv-JSON (Schlachten / Trainings) laden">📂 Archiv laden</label>
+            <input type="file" id="xobor-archive-file-input" accept=".json" multiple style="display:none;" onchange="loadXoborArchiveFiles(this.files); this.value='';">
+            <button type="button" id="xobor-archive-toggle-btn" class="btn btn-sm btn-secondary" onclick="toggleXoborArchiveInViews()">Archiv: Aus</button>
+          </div>
+          <div style="display:flex; gap:0.4rem; align-items:center;">
             <label for="history-event-filter" style="margin:0; font-size:0.85rem;">Event:</label>
             <select id="history-event-filter" onchange="onHistoryFilterChange()" style="width:auto; padding:0.35rem 0.6rem; font-size:0.85rem;">
               <option value="all">Alle Events</option>
@@ -2820,7 +2825,7 @@ function buildBBCodeFromData(dataObj) {
     bb += `[u]Schriftführer:[/u] ${scribe}\n`;
     bb += `[u]Eingesetzte Truppenklasse:[/u] ${troop}\n\n`;
     if (cfg.hasAwards) {
-      bb += `[b]Erreichte Auszeichnungen:[/b] ${awards}\n\n`;
+            bb += `[b]Erreichte Auszeichnungen:[/b] ${awards}\n\n`;
     }
   }
 
@@ -5314,5 +5319,472 @@ applyAuthModeUI();
 initEditor();
 loadFromCloud();
 </script>
+
+<script>
+/* ============================================================================
+ * XOBOR-ARCHIV: NORMALISIERUNG, ALIAS-MAPPING & AUSWERTUNGS-HOOKS
+ * ============================================================================ */
+
+const XOBOR_EXPLICIT_ALIASES = {
+  // Bestätigte Zusammenführungen
+  darthkiller454: "darthkiller",
+  olek: "ole",
+  magickant: "magickan",
+  octavian: "octavianus",
+  derhenker: "derhaenker",
+
+  // Tippfehler & Schreibvarianten
+  heldmaschiene: "heldmaschine",
+  herachilles: "herachiles",
+  kaspar: "kasper",
+  ragnar: "ragn4r",
+  rang4r: "ragn4r",
+  kampbulette: "kampfbulette",
+  arron: "aaron",
+  anno_20: "anno20"
+};
+
+const XOBOR_KEEP_SEPARATE_KEYS = new Set(["darthkiller", "killer", "leon", "lemon"]);
+
+const XOBOR_SECTION_PREFIXES = [
+  "nicht abgemeldete soldaten", "abgemeldete mitspieler", "abgemeldete soldaten",
+  "anwesende mitspieler", "anwesende soldaten", "abgemeldet", "anwesend",
+  "übungen und trainingseinheiten"
+].sort((a, b) => b.length - a.length);
+
+const XOBOR_RANK_PREFIXES = [
+  "feldmarschall", "generalleutnant", "generalmajor", "general",
+  "oberstlieutnant", "oberstleutnant", "oberst",
+  "offiziersstellvertreter", "oberlieutenant", "ober-lieutenant", "oberleutnant",
+  "unterlieutnant", "unterlieutant", "leutnant", "lieutenant",
+  "major", "hauptmann", "rittmeister", "fähnrich", "faehnrich",
+  "fahnenführer", "fahnenfuehrer",
+  "regiments-tambour", "regimentstambur", "bataillons-tambour", "bataillonstambour",
+  "compagnie-tambour", "compagnietambur", "kompanie-tambour", "tambour",
+  "feldwebel", "fwb", "unteroffizier",
+  "zugs-corporal", "zugscorporal", "zugsführer", "zugfuehrer",
+  "vice-corporal", "vicecorporal", "korporal", "corporal",
+  "furierschütz", "furierschuetz", "furier",
+  "unter-arzt", "unterarzt", "feldscher", "arzt",
+  "alt-mineur", "mineur",
+  "gefreyter", "gefreiter",
+  "infanterist", "musketier", "fünfzehner", "fuenfzehner", "gemeiner",
+  "rekrut", "recrut", "praktikant", "miliz", "landwehrmann", "landwehr",
+  "kadett", "cadett", "schütze", "schuetze", "freiwilliger",
+  "spielmann", "reservist", "graf", "druide", "knecht", "banneret", "kronengarde"
+].sort((a, b) => b.length - a.length);
+
+const XOBOR_NOISE_EXACT = new Set([
+  "antworten", "bearbeiten", "beitrag melden", "zitieren", "details",
+  "nachricht senden", "ausblenden", "einblenden", "/", "-", "–", "—",
+  "keine", "niemand", "nichts", "bisher keine", "bisher niemand", "schwänken", "schwaenken"
+]);
+
+let xoborArchiveProtocols = [];
+let includeXoborArchiveInViews = false;
+
+function xoborCanonKey(name = "") {
+  let s = String(name).toLowerCase().trim()
+    .replace(/ä/g, "ae")
+    .replace(/ö/g, "oe")
+    .replace(/ü/g, "ue")
+    .replace(/ß/g, "ss");
+  s = s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  return s.replace(/[^a-z0-9]/g, "");
+}
+
+function xoborResolveAliasKey(rawKey = "") {
+  const base = xoborCanonKey(rawKey);
+  if (!base) return "";
+  const seen = new Set();
+  let cur = base;
+  while (XOBOR_EXPLICIT_ALIASES[cur] && !seen.has(cur)) {
+    seen.add(cur);
+    cur = XOBOR_EXPLICIT_ALIASES[cur];
+  }
+  return cur;
+}
+
+function xoborCleanNameEntry(rawStr = "") {
+  if (!rawStr) return null;
+  let s = String(rawStr).replace(/\s+/g, " ").trim();
+  if (!s || XOBOR_NOISE_EXACT.has(s.toLowerCase())) return null;
+
+  s = s.replace(/\s+In Summe:\s*\d+\s*$/i, "").trim();
+
+  let note = "";
+  const parenMatch = s.match(/\(([^)]*)\)\s*$/);
+  if (parenMatch) {
+    note = parenMatch[1].trim();
+    s = s.slice(0, parenMatch.index).trim();
+  }
+
+  let detectedRank = "";
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const low = s.toLowerCase();
+
+    for (const sp of XOBOR_SECTION_PREFIXES) {
+      const rx = new RegExp("^" + sp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:\s*:|\s+|$)", "i");
+      if (rx.test(low)) {
+        const next = s.replace(rx, "").trim();
+        if (next) { s = next; changed = true; break; }
+      }
+    }
+    if (changed) continue;
+
+    for (const rp of XOBOR_RANK_PREFIXES) {
+      const rx = new RegExp("^" + rp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:\s+|:|-|$)", "i");
+      if (rx.test(low)) {
+        const next = s.replace(rx, "").trim();
+        if (next && !XOBOR_NOISE_EXACT.has(next.toLowerCase())) {
+          if (!detectedRank) detectedRank = rp;
+          s = next;
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed && /\ba\.?\s*d\.?$/i.test(s)) {
+      const next = s.replace(/\s+a\.?\s*d\.?$/i, "").trim();
+      if (next) { s = next; changed = true; }
+    }
+  }
+
+  s = s.replace(/^[\s:;,-–—/\\]+|[\s:;,-–—/\\]+$/g, "").trim();
+  if (!s || s.length < 2 || XOBOR_NOISE_EXACT.has(s.toLowerCase())) return null;
+  if (/teilnahme am|linebattle|übungen|trainingseinheiten/i.test(s)) return null;
+
+  const canonKey = xoborResolveAliasKey(s);
+  if (!canonKey) return null;
+
+  return { cleanName: s, canonKey, rank: detectedRank, note };
+}
+
+function xoborCleanText(val = "") {
+  if (!val) return "";
+  return String(val)
+    .replace(/\b(Antworten|bearbeiten|Beitrag melden|zitieren)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildMemberCanonicalLookup() {
+  const map = new Map();
+  (appData?.members || []).forEach(m => {
+    if (!m || !m.id) return;
+    [m.napoName, m.breName].forEach(n => {
+      const parsed = xoborCleanNameEntry(n || "");
+      if (parsed && parsed.canonKey && !map.has(parsed.canonKey)) {
+        map.set(parsed.canonKey, m.id);
+      }
+    });
+  });
+  return map;
+}
+
+function normalizeXoborProtocolList(jsonData, fallbackSourceType = "battle") {
+  const list = Array.isArray(jsonData)
+    ? jsonData
+    : (Array.isArray(jsonData?.protocols) ? jsonData.protocols : []);
+  const memberMap = buildMemberCanonicalLookup();
+
+  return list.map((p, idx) => {
+    const srcType = p.sourceType || fallbackSourceType;
+    const fmt = srcType === "training" ? "xobor_training" : "xobor_battle";
+    const attIn = p.attendance || {};
+    const attOut = { present: [], excused: [], unexcused: [], mercs: [] };
+
+    ["present", "excused", "unexcused", "mercs"].forEach(st => {
+      const arr = Array.isArray(attIn[st]) ? attIn[st] : [];
+      arr.forEach(item => {
+        const rawNm = typeof item === "string" ? item : (item?.name || "");
+        const extraNote = typeof item === "object" && item?.note ? String(item.note) : "";
+        const cleaned = xoborCleanNameEntry(rawNm);
+        if (!cleaned) return;
+        attOut[st].push({
+          name: cleaned.cleanName,
+          canonKey: cleaned.canonKey,
+          memberId: memberMap.get(cleaned.canonKey) || null,
+          rank: cleaned.rank || "",
+          note: (extraNote || cleaned.note || "").trim()
+        });
+      });
+    });
+
+    return {
+      id: p.id ? `xobor_${srcType}_${p.id}` : `xobor_${srcType}_${idx}`,
+      sourceType: srcType,
+      format: fmt,
+      isArchive: true,
+      date: p.date || "",
+      postedAt: p.postedAt || "",
+      title: xoborCleanText(p.title || ""),
+      leader: xoborCleanText(p.leader || ""),
+      subleader: xoborCleanText(p.subleader || ""),
+      scribe: xoborCleanText(p.scribe || ""),
+      summary: xoborCleanText(p.summary || ""),
+      pos: xoborCleanText(p.pos || ""),
+      neg: xoborCleanText(p.neg || ""),
+      notes: xoborCleanText(p.notes || ""),
+      attendance: attOut
+    };
+  });
+}
+
+function updateArchiveToggleButton() {
+  const btn = document.getElementById("xobor-archive-toggle-btn");
+  if (!btn) return;
+  if (!xoborArchiveProtocols.length) {
+    btn.textContent = "Archiv: Leer";
+    btn.className = "btn btn-sm btn-secondary";
+  } else if (includeXoborArchiveInViews) {
+    btn.textContent = `Archiv: An (${xoborArchiveProtocols.length})`;
+    btn.className = "btn btn-sm btn-success";
+  } else {
+    btn.textContent = `Archiv: Aus (${xoborArchiveProtocols.length})`;
+    btn.className = "btn btn-sm btn-secondary";
+  }
+}
+
+function toggleXoborArchiveInViews() {
+  if (!xoborArchiveProtocols.length) {
+    const inp = document.getElementById("xobor-archive-file-input");
+    if (inp) inp.click();
+    return;
+  }
+  includeXoborArchiveInViews = !includeXoborArchiveInViews;
+  updateArchiveToggleButton();
+  if (typeof updateStatsYearDropdown === "function") updateStatsYearDropdown();
+  if (typeof renderHistory === "function") renderHistory();
+  if (typeof renderStats === "function") renderStats();
+  if (typeof renderStatsChart === "function") renderStatsChart();
+  if (typeof showToast === "function") {
+    showToast(includeXoborArchiveInViews ? "Xobor-Archiv in Auswertungen eingeblendet." : "Xobor-Archiv ausgeblendet.");
+  }
+}
+
+async function loadXoborArchiveFiles(fileList) {
+  if (!fileList || !fileList.length) return;
+  const byId = new Map(xoborArchiveProtocols.map(p => [p.id, p]));
+
+  for (const file of Array.from(fileList)) {
+    const txt = await file.text();
+    const parsed = JSON.parse(txt);
+    const inferredType =
+      parsed?.sourceType === "training" || /train/i.test(file.name)
+        ? "training"
+        : "battle";
+    const normalized = normalizeXoborProtocolList(parsed, inferredType);
+    normalized.forEach(item => byId.set(item.id, item));
+  }
+
+  xoborArchiveProtocols = Array.from(byId.values())
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  includeXoborArchiveInViews = true;
+  updateArchiveToggleButton();
+
+  if (typeof updateStatsYearDropdown === "function") updateStatsYearDropdown();
+  if (typeof renderHistory === "function") renderHistory();
+  if (typeof renderStats === "function") renderStats();
+  if (typeof renderStatsChart === "function") renderStatsChart();
+  if (typeof showToast === "function") {
+    showToast(`Xobor-Archiv geladen (${xoborArchiveProtocols.length} Protokolle).`);
+  }
+}
+
+(function attachXoborArchiveIntegration() {
+  const ARCHIVE_LABELS = {
+    xobor_battle: "Archiv – Xobor Schlachten",
+    xobor_training: "Archiv – Xobor Trainings"
+  };
+
+  function getArchiveCounts(proto) {
+    const att = proto?.attendance || {};
+    return {
+      pres: Array.isArray(att.present) ? att.present.length : 0,
+      exc: Array.isArray(att.excused) ? att.excused.length : 0,
+      unexc: Array.isArray(att.unexcused) ? att.unexcused.length : 0
+    };
+  }
+
+  const origUpdateHistoryEventDropdown = window.updateHistoryEventDropdown;
+  if (typeof origUpdateHistoryEventDropdown === "function") {
+    window.updateHistoryEventDropdown = function() {
+      origUpdateHistoryEventDropdown();
+      const select = document.getElementById("history-event-filter");
+      if (!select) return;
+      const prev = select.value;
+      [["xobor_battle", ARCHIVE_LABELS.xobor_battle], ["xobor_training", ARCHIVE_LABELS.xobor_training]].forEach(([val, txt]) => {
+        if (!select.querySelector(`option[value="${val}"]`)) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = txt;
+          select.appendChild(opt);
+        }
+      });
+      if (prev && select.querySelector(`option[value="${prev}"]`)) {
+        select.value = prev;
+      }
+    };
+  }
+
+  const origUpdateStatsYearDropdown = window.updateStatsYearDropdown;
+  if (typeof origUpdateStatsYearDropdown === "function") {
+    window.updateStatsYearDropdown = function() {
+      origUpdateStatsYearDropdown();
+      if (!includeXoborArchiveInViews || !xoborArchiveProtocols.length) return;
+      const select = document.getElementById("stats-year-filter");
+      if (!select) return;
+      const prev = select.value;
+      const existing = Array.from(select.options).map(o => o.value).filter(v => v && v !== "all");
+      const archYears = xoborArchiveProtocols.map(p => (p.date || "").split("-")[0]).filter(Boolean);
+      const merged = Array.from(new Set([...existing, ...archYears])).sort((a, b) => b.localeCompare(a));
+
+      select.innerHTML = `<option value="all">Alle Jahre</option>`;
+      merged.forEach(y => {
+        const opt = document.createElement("option");
+        opt.value = y;
+        opt.textContent = y;
+        select.appendChild(opt);
+      });
+      if (prev && select.querySelector(`option[value="${prev}"]`)) {
+        select.value = prev;
+      }
+    };
+  }
+
+  const origRenderHistory = window.renderHistory;
+  if (typeof origRenderHistory === "function") {
+    window.renderHistory = function() {
+      const eventFilterEl = document.getElementById("history-event-filter");
+      const selectedFmt = eventFilterEl ? (eventFilterEl.value || "all") : "all";
+      const isArchiveFilter = selectedFmt === "xobor_battle" || selectedFmt === "xobor_training";
+
+      if (!isArchiveFilter && !(includeXoborArchiveInViews && xoborArchiveProtocols.length > 0)) {
+        return origRenderHistory();
+      }
+
+      updateHistoryEventDropdown();
+      const tbody = document.getElementById("history-table-body");
+      const pageSelect = document.getElementById("history-page-select");
+      const pageInfo = document.getElementById("history-page-info");
+      if (!tbody) return;
+      tbody.innerHTML = "";
+
+      const sourceList = isArchiveFilter
+        ? xoborArchiveProtocols
+        : [...(appData.protocols || []), ...xoborArchiveProtocols];
+
+      const enriched = sourceList
+        .filter(p => selectedFmt === "all" || p.format === selectedFmt)
+        .map(p => {
+          if (p.isArchive) {
+            const c = getArchiveCounts(p);
+            return {
+              proto: p,
+              eventName: ARCHIVE_LABELS[p.format] || p.title || p.format,
+              pres: c.pres,
+              exc: c.exc,
+              unexc: c.unexc
+            };
+          }
+          const tpls = getTemplates();
+          const cfg = tpls[p.format];
+          const pUnit = cfg ? cfg.unit : "napo";
+          const memberById = {};
+          (appData.members || []).forEach(m => { memberById[m.id] = m; });
+          let pres = 0, exc = 0, unexc = 0;
+          if (p.attendance) {
+            Object.entries(p.attendance).forEach(([mId, a]) => {
+              if (!a) return;
+              const m = memberById[mId];
+              if (pUnit === "napo" && isEichenwachtOnlyMember(m) && a.status !== "present") return;
+              if (a.status === "present") pres++;
+              else if (a.status === "excused") exc++;
+              else unexc++;
+            });
+          }
+          return {
+            proto: p,
+            eventName: cfg ? cfg.name : p.format,
+            pres,
+            exc,
+            unexc
+          };
+        });
+
+      enriched.sort((a, b) => {
+        let cmp = 0;
+        if (historySortCol === "present") cmp = a.pres - b.pres;
+        else if (historySortCol === "excused") cmp = a.exc - b.exc;
+        else if (historySortCol === "unexcused") cmp = a.unexc - b.unexc;
+        else cmp = (a.proto.date || "").localeCompare(b.proto.date || "");
+        if (cmp === 0) cmp = (b.proto.date || "").localeCompare(a.proto.date || "");
+        return historySortAsc ? cmp : -cmp;
+      });
+
+      const totalCount = enriched.length;
+      const totalPages = Math.max(1, Math.ceil(totalCount / HISTORY_PAGE_SIZE));
+      if (currentHistoryPage > totalPages) currentHistoryPage = totalPages;
+      if (currentHistoryPage < 1) currentHistoryPage = 1;
+
+      if (pageSelect) {
+        pageSelect.innerHTML = "";
+        for (let i = 1; i <= totalPages; i++) {
+          const opt = document.createElement("option");
+          opt.value = String(i);
+          const startNum = (i - 1) * HISTORY_PAGE_SIZE + 1;
+          const endNum = Math.min(i * HISTORY_PAGE_SIZE, totalCount);
+          opt.textContent = totalCount > 0 ? `Seite ${i} (${startNum}–${endNum})` : "Seite 1";
+          pageSelect.appendChild(opt);
+        }
+        pageSelect.value = String(currentHistoryPage);
+      }
+
+      if (totalCount === 0) {
+        if (pageInfo) pageInfo.textContent = "0 Einträge";
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Keine Protokolle für diese Auswahl gefunden.</td></tr>`;
+        return;
+      }
+
+      const startIndex = (currentHistoryPage - 1) * HISTORY_PAGE_SIZE;
+      const pageItems = enriched.slice(startIndex, startIndex + HISTORY_PAGE_SIZE);
+      if (pageInfo) pageInfo.textContent = `Zeige ${startIndex + 1}–${startIndex + pageItems.length} von ${totalCount}`;
+
+      pageItems.forEach(item => {
+        const p = item.proto;
+        const tr = document.createElement("tr");
+        if (p.isArchive) {
+          tr.innerHTML = `
+            <td><strong>${p.date ? formatGermanDate(p.date) : (p.postedAt || "Archiv")}</strong></td>
+            <td>${item.eventName}${p.title ? ` <span style="color:var(--text-muted); font-size:0.8rem;">(${p.title})</span>` : ""}</td>
+            <td style="color:var(--success); font-weight:600;">${item.pres}</td>
+            <td style="color:var(--warning);">${item.exc}</td>
+            <td style="color:var(--danger);">${item.unexc}</td>
+            <td><span class="badge badge-inactive">Xobor-Archiv</span></td>
+          `;
+        } else {
+          tr.innerHTML = `
+            <td><strong>${formatGermanDate(p.date)}</strong></td>
+            <td>${item.eventName}</td>
+            <td style="color:var(--success); font-weight:600;">${item.pres}</td>
+            <td style="color:var(--warning);">${item.exc}</td>
+            <td style="color:var(--danger);">${item.unexc}</td>
+            <td style="display:flex; gap:0.4rem;">
+              <button class="btn btn-sm btn-secondary" onclick="copySavedBBCode('${p.id}')">📋 BBCode</button>
+              <button class="btn btn-sm" onclick="editProtocol('${p.id}')">Bearbeiten</button>
+              <button class="btn btn-sm btn-danger" onclick="deleteProtocol('${p.id}')">🗑️</button>
+            </td>
+          `;
+        }
+        tbody.appendChild(tr);
+      });
+    };
+  }
+})();
+</script>
+
 </body>
 </html>
