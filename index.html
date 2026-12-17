@@ -4484,5 +4484,257 @@ async function loadXoborArchiveFiles(fileList) {
   }
 })();
 </script>
+  <script>
+(function initXoborFullMemberImportAndDisplay() {
+  function ensureXoborTemplates() {
+    if (!appData.templates || Object.keys(appData.templates).length === 0) {
+      appData.templates = { ...DEFAULT_TEMPLATES };
+    }
+    if (!appData.templates.xobor_battle) {
+      appData.templates.xobor_battle = {
+        name: "Archiv – Xobor Schlachten",
+        titlePrefix: "Xobor Schlachtprotokoll vom",
+        unit: "napo",
+        obligation: "optional",
+        isTraining: false,
+        trackTeamkills: false,
+        defaultLeader: "/",
+        defaultScribe: "/"
+      };
+    }
+    if (!appData.templates.xobor_training) {
+      appData.templates.xobor_training = {
+        name: "Archiv – Xobor Trainings",
+        titlePrefix: "Xobor Trainingsprotokoll vom",
+        unit: "napo",
+        obligation: "optional",
+        isTraining: true,
+        trackTeamkills: false,
+        defaultLeader: "/",
+        defaultScribe: "/"
+      };
+    }
+  }
+
+  function computeMemberTotalsFromProtocols(memberId) {
+    let present = 0, excused = 0, unexcused = 0;
+    (appData.protocols || []).forEach(p => {
+      const entry = p && p.attendance ? p.attendance[memberId] : null;
+      if (!entry) return;
+      const st = typeof entry === "string" ? entry : entry.status;
+      if (st === "present") present++;
+      else if (st === "excused") excused++;
+      else if (st === "unexcused") unexcused++;
+    });
+    return { present, excused, unexcused, total: present + excused + unexcused };
+  }
+
+  // Importfunktion: lädt die JSON-Datei und schreibt alle Mitglieder + Protokoll-Anwesenheiten in appData
+  window.importAllXoborMembersAndAttendance = async function(fileList, syncCloud = true) {
+    if (!fileList || !fileList.length) return;
+    if (typeof ensureCanEdit === "function" && !ensureCanEdit("Den Import alter Xobor-Mitglieder")) return;
+
+    ensureXoborTemplates();
+    if (!Array.isArray(appData.members)) appData.members = [];
+    if (!Array.isArray(appData.protocols)) appData.protocols = [];
+
+    const existingById = new Map(appData.members.map(m => [String(m.id), m]));
+    const existingByName = new Map();
+    appData.members.forEach(m => {
+      const n1 = (m.napoName || "").trim().toLowerCase();
+      const n2 = (m.breName || "").trim().toLowerCase();
+      if (n1) existingByName.set(n1, m);
+      if (n2) existingByName.set(n2, m);
+    });
+
+    const existingProtoById = new Map(appData.protocols.map(p => [String(p.id), p]));
+    let addedMembers = 0;
+    let addedProtocols = 0;
+
+    for (const file of Array.from(fileList)) {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+
+      // Fall A: Gebündelte Datei mit { members: [...], protocols: [...] }
+      if (Array.isArray(parsed.members)) {
+        parsed.members.forEach(m => {
+          if (!m || !m.id) return;
+          const mid = String(m.id);
+          const nm = (m.napoName || m.name || "").trim();
+          const matchedExisting = existingById.get(mid) || (nm ? existingByName.get(nm.toLowerCase()) : null);
+          if (!matchedExisting) {
+            const newMember = {
+              id: mid,
+              napoName: nm || mid,
+              breName: m.breName || "",
+              inNapo: m.inNapo !== undefined ? Boolean(m.inNapo) : true,
+              inBre: Boolean(m.inBre),
+              permExcused: false,
+              permExcusedEvent: "all",
+              permExcusedUntil: "",
+              active: m.active !== undefined ? Boolean(m.active) : false,
+              isArchiveMember: true,
+              canonKey: m.canonKey || ""
+            };
+            appData.members.push(newMember);
+            existingById.set(mid, newMember);
+            if (nm) existingByName.set(nm.toLowerCase(), newMember);
+            addedMembers++;
+          }
+        });
+      }
+
+      const protoList = Array.isArray(parsed.protocols) ? parsed.protocols : (Array.isArray(parsed) ? parsed : []);
+      protoList.forEach((p, idx) => {
+        if (!p) return;
+        const srcType = p.sourceType || (/train/i.test(file.name) ? "training" : "battle");
+        const fmt = p.format || (srcType === "training" ? "xobor_training" : "xobor_battle");
+        const pid = String(p.id || `xobor_${srcType}_${idx}`);
+
+        const attMap = {};
+        if (p.attendance && !Array.isArray(p.attendance) && typeof p.attendance === "object") {
+          // Prüfen, ob attendance bereits ein Map { memberId: {status, note} } oder Arrays { present: [...] } ist
+          const hasArrays = Array.isArray(p.attendance.present) || Array.isArray(p.attendance.excused) || Array.isArray(p.attendance.unexcused);
+          if (hasArrays) {
+            ["unexcused", "excused", "present"].forEach(st => {
+              (p.attendance[st] || []).forEach(entry => {
+                const rawNm = typeof entry === "string" ? entry : (entry && entry.name ? entry.name : "");
+                const cleanKey = (entry && entry.canonKey)
+                  ? String(entry.canonKey)
+                  : rawNm.toLowerCase().replace(/[^a-z0-9]/g, "");
+                if (!cleanKey) return;
+                const mid = (entry && entry.memberId) ? String(entry.memberId) : `m_xobor_${cleanKey}`;
+                if (!existingById.has(mid)) {
+                  const created = {
+                    id: mid,
+                    napoName: rawNm.trim() || cleanKey,
+                    breName: "",
+                    inNapo: true,
+                    inBre: false,
+                    permExcused: false,
+                    permExcusedEvent: "all",
+                    permExcusedUntil: "",
+                    active: false,
+                    isArchiveMember: true,
+                    canonKey: cleanKey
+                  };
+                  appData.members.push(created);
+                  existingById.set(mid, created);
+                  addedMembers++;
+                }
+                attMap[mid] = {
+                  status: st,
+                  note: entry && entry.note ? String(entry.note) : ""
+                };
+              });
+            });
+          } else {
+            Object.entries(p.attendance).forEach(([mid, val]) => {
+              if (!val) return;
+              attMap[String(mid)] = typeof val === "string" ? { status: val, note: "" } : val;
+            });
+          }
+        }
+
+        const protoObj = {
+          id: pid,
+          format: fmt,
+          sourceType: srcType,
+          isArchive: true,
+          date: p.date || "",
+          postedAt: p.postedAt || "",
+          title: p.title || "",
+          leader: p.leader || "/",
+          subleader: p.subleader || "/",
+          scribe: p.scribe || "/",
+          summary: p.summary || "",
+          pos: p.pos || "",
+          neg: p.neg || "",
+          notes: p.notes || "",
+          attendance: attMap
+        };
+
+        if (!existingProtoById.has(pid)) {
+          appData.protocols.push(protoObj);
+          existingProtoById.set(pid, protoObj);
+          addedProtocols++;
+        } else {
+          existingProtoById.get(pid).attendance = Object.assign({}, existingProtoById.get(pid).attendance || {}, attMap);
+        }
+      });
+    }
+
+    appData.protocols.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+    if (typeof updateFormatDropdown === "function") updateFormatDropdown();
+    if (typeof updateStatsFilterDropdown === "function") updateStatsFilterDropdown();
+    if (typeof updateStatsYearDropdown === "function") updateStatsYearDropdown();
+    if (typeof renderMembers === "function") renderMembers();
+    if (typeof renderHistory === "function") renderHistory();
+    if (typeof renderStats === "function") renderStats();
+    if (typeof renderStatsChart === "function") renderStatsChart();
+
+    localStorage.setItem("kk_protocol_tool_v1", JSON.stringify(appData));
+    if (syncCloud && typeof saveToCloud === "function") {
+      await saveToCloud();
+    }
+    if (typeof showToast === "function") {
+      showToast(`Importiert: +${addedMembers} Mitglieder, +${addedProtocols} Protokolle.`);
+    }
+  };
+
+  // UI-Steuerung im Mitglieder-Tab einfügen (Filter + Datei-Import)
+  const membersTab = document.getElementById("tab-members");
+  if (membersTab && !document.getElementById("xobor-member-import-bar")) {
+    const bar = document.createElement("div");
+    bar.id = "xobor-member-import-bar";
+    bar.className = "card";
+    bar.style.marginBottom = "1rem";
+    bar.innerHTML = `
+      <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+        <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+          <strong>Archiv-Mitglieder & Anwesenheiten:</strong>
+          <label class="btn btn-sm btn-success" style="margin:0; cursor:pointer;">
+            📥 Xobor-JSON in Datenbank importieren
+            <input type="file" accept=".json" multiple style="display:none;" onchange="importAllXoborMembersAndAttendance(this.files, true); this.value='';">
+          </label>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="document.querySelector('#xobor-member-import-bar input[type=file]').click();">+ Lokal (ohne Cloud-Sync)</button>
+        </div>
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+          <label for="member-list-filter" style="margin:0; font-size:0.85rem;">Anzeige:</label>
+          <select id="member-list-filter" onchange="if (typeof renderMembers === 'function') renderMembers();" style="padding:0.35rem 0.6rem;">
+            <option value="all">Alle Mitglieder</option>
+            <option value="active">Nur Aktive</option>
+            <option value="archived">Nur Archivierte / Alte</option>
+          </select>
+        </div>
+      </div>
+    `;
+    membersTab.insertBefore(bar, membersTab.firstChild);
+  }
+
+  // renderMembers erweitern, damit Filter greift und alte Mitglieder sauber angezeigt werden
+  const origRenderMembers = window.renderMembers;
+  if (typeof origRenderMembers === "function") {
+    window.renderMembers = function() {
+      origRenderMembers();
+      const filterEl = document.getElementById("member-list-filter");
+      const mode = filterEl ? filterEl.value : "all";
+      const tbody = document.getElementById("members-table-body");
+      if (!tbody || mode === "all") return;
+
+      const rows = Array.from(tbody.querySelectorAll("tr"));
+      const members = appData.members || [];
+      rows.forEach((tr, idx) => {
+        const m = members[idx];
+        if (!m) return;
+        if (mode === "active" && !m.active) tr.style.display = "none";
+        else if (mode === "archived" && m.active) tr.style.display = "none";
+        else tr.style.display = "";
+      });
+    };
+  }
+})();
+</script>
 </body>
 </html>
