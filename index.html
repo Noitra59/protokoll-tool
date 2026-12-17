@@ -858,6 +858,26 @@
             </thead>
             <tbody id="tk-stats-body"></tbody>
           </table>
+          <div id="tk-stats-basis-info" style="margin-top: 0.75rem; font-size: 0.82rem; color: var(--text-muted);"></div>
+        </div>
+
+        <div id="tk-missing-card" class="card" style="display:none; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.06);">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.75rem; border-bottom:1px solid rgba(245, 158, 11, 0.25); padding-bottom:0.5rem;">
+            <h2 style="border:none; margin:0; padding:0; color:#fbbf24;">⚠️ Fehlende Teamkill-Einträge (<span id="tk-missing-count">0</span>)</h2>
+          </div>
+          <p style="font-size:0.84rem; color:var(--text-muted); margin-bottom:0.75rem;">
+            Für folgende gespeicherte Protokolle sollten Teamkills erfasst werden, es existiert aber noch kein Teamkill-Eintrag:
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Datum</th>
+                <th>Event</th>
+                <th style="width:120px;">Aktion</th>
+              </tr>
+            </thead>
+            <tbody id="tk-missing-body"></tbody>
+          </table>
         </div>
 
         <details class="card" style="background: rgba(28, 31, 36, 0.7);" ontoggle="onTkHistoryDetailsToggle(this)">
@@ -2399,19 +2419,6 @@ function renderTkRecords() {
     if (sourceLog) entry.sourceLog = sourceLog;
   };
 
-  (appData.protocols || []).forEach(p => {
-    if (!isTkTrackedNapoFormat(p.format) || !matchesSelectedYear(p.date)) return;
-    let protoTkSum = 0;
-    if (p.attendance) {
-      Object.values(p.attendance).forEach(a => {
-        if (a && a.teamkills) {
-          protoTkSum += (parseInt(a.teamkills, 10) || 0);
-        }
-      });
-    }
-    addTrackedEvent(p.format, p.date, protoTkSum, null);
-  });
-
   logs.forEach(log => {
     let eventSum = 0;
     const cfg = tpls[log.format];
@@ -2552,6 +2559,12 @@ function renderTkStats() {
     return isTkTrackedEvent(t.format) && matchesStatsFilters(t, filter, yearFilter, dateFrom, dateTo);
   });
 
+  const totalTkLogsCount = filteredTkLogs.length;
+  const basisInfoEl = document.getElementById("tk-stats-basis-info");
+  if (basisInfoEl) {
+    basisInfoEl.textContent = `Berechnung TK / Event: Teamkills ÷ ${totalTkLogsCount} gespeicherte${totalTkLogsCount === 1 ? "r" : ""} Teamkill-Eintrag${totalTkLogsCount === 1 ? "" : "e"} (nur gespeicherte Teamkill-Einträge).`;
+  }
+
   const memberStats = [];
 
   (appData.members || []).filter(m => m.active && m.inNapo).forEach(m => {
@@ -2603,7 +2616,7 @@ function renderTkStats() {
 
     if (total === 0 && totalTK === 0) return;
 
-    const tkPerEventNum = pres > 0 ? (totalTK / pres) : (total > 0 ? (totalTK / total) : 0);
+    const tkPerEventNum = totalTkLogsCount > 0 ? (totalTK / totalTkLogsCount) : 0;
     memberStats.push({ member: m, pres, totalTK, tkPerEventNum, tkPerEvent: tkPerEventNum.toFixed(2) });
   });
 
@@ -2641,6 +2654,74 @@ function renderTkStats() {
     `;
     tbody.appendChild(tr);
   });
+  renderMissingTkEvents();
+}
+
+function renderMissingTkEvents() {
+  const card = document.getElementById("tk-missing-card");
+  const countEl = document.getElementById("tk-missing-count");
+  const tbody = document.getElementById("tk-missing-body");
+  if (!card || !tbody) return;
+
+  const tkStatsFilterEl = document.getElementById("tk-stats-filter");
+  const tkStatsYearFilterEl = document.getElementById("tk-stats-year-filter");
+  const filter = tkStatsFilterEl ? tkStatsFilterEl.value : "all";
+  const yearFilter = tkStatsYearFilterEl ? tkStatsYearFilterEl.value : "all";
+
+  const tpls = getTemplates();
+  const isTkTrackedNapoFormat = (fmtKey) => {
+    const cfg = tpls[fmtKey];
+    return Boolean(cfg && cfg.unit === "napo" && cfg.trackTeamkills !== false);
+  };
+
+  const existingTkKeys = new Set(
+    (appData.teamkillLogs || [])
+      .filter(l => l && l.date && l.format)
+      .map(l => `${l.date}__${l.format}`)
+  );
+
+  const missingEvents = (appData.protocols || [])
+    .filter(p => {
+      if (!p || !p.date || !p.format) return false;
+      if (!isTkTrackedNapoFormat(p.format)) return false;
+      if (!matchesStatsFilters(p, filter, yearFilter, "", "")) return false;
+      return !existingTkKeys.has(`${p.date}__${p.format}`);
+    })
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+  if (countEl) countEl.textContent = String(missingEvents.length);
+
+  if (missingEvents.length === 0) {
+    card.style.display = "none";
+    tbody.innerHTML = "";
+    return;
+  }
+
+  card.style.display = "block";
+  tbody.innerHTML = "";
+  missingEvents.forEach(p => {
+    const cfg = tpls[p.format];
+    const eventName = cfg ? cfg.name : p.format;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${formatGermanDate(p.date)}</strong></td>
+      <td>${eventName}</td>
+      <td>
+        <button class="btn btn-sm" onclick="prepareMissingTkEntry('${p.format}', '${p.date}')">Nachtragen</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function prepareMissingTkEntry(format, date) {
+  const tkFormatEl = document.getElementById("tk-format");
+  const tkDateEl = document.getElementById("tk-date");
+  if (tkFormatEl) tkFormatEl.value = format;
+  if (tkDateEl) tkDateEl.value = date;
+  loadExistingTkForDate();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  showToast(`Event vom ${formatGermanDate(date)} zum Nachtragen geladen.`);
 }
 
 function editTkLog(id) {
