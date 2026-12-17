@@ -858,7 +858,6 @@
             </thead>
             <tbody id="tk-stats-body"></tbody>
           </table>
-          <div id="tk-stats-basis-info" style="margin-top: 0.75rem; font-size: 0.82rem; color: var(--text-muted);"></div>
         </div>
 
         <div id="tk-missing-card" class="card" style="display:none; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.06);">
@@ -2559,12 +2558,6 @@ function renderTkStats() {
     return isTkTrackedEvent(t.format) && matchesStatsFilters(t, filter, yearFilter, dateFrom, dateTo);
   });
 
-  const totalTkLogsCount = filteredTkLogs.length;
-  const basisInfoEl = document.getElementById("tk-stats-basis-info");
-  if (basisInfoEl) {
-    basisInfoEl.textContent = `Berechnung TK / Event: Teamkills ÷ ${totalTkLogsCount} gespeicherte${totalTkLogsCount === 1 ? "r" : ""} Teamkill-Eintrag${totalTkLogsCount === 1 ? "" : "e"} (nur gespeicherte Teamkill-Einträge).`;
-  }
-
   const memberStats = [];
 
   (appData.members || []).filter(m => m.active && m.inNapo).forEach(m => {
@@ -2616,7 +2609,7 @@ function renderTkStats() {
 
     if (total === 0 && totalTK === 0) return;
 
-    const tkPerEventNum = totalTkLogsCount > 0 ? (totalTK / totalTkLogsCount) : 0;
+    const tkPerEventNum = pres > 0 ? (totalTK / pres) : 0;
     memberStats.push({ member: m, pres, totalTK, tkPerEventNum, tkPerEvent: tkPerEventNum.toFixed(2) });
   });
 
