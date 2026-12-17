@@ -1039,6 +1039,38 @@
       </div>
     </div>
 
+    <!-- IMPORTIERTE ALTE / ARCHIV-MITGLIEDER & ANWESENHEITEN -->
+    <div id="archive-members-card" class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">
+        <h2 style="border:none; margin:0; padding:0;">📜 Alte / Archiv-Mitglieder & importierte Anwesenheiten</h2>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+          <label for="xobor-archive-members-json-input" class="btn btn-sm btn-secondary" style="margin:0; cursor:pointer;">📥 Xobor-Mitglieder-JSON importieren</label>
+          <input type="file" id="xobor-archive-members-json-input" accept=".json,application/json" style="display:none;" onchange="handleArchiveMembersJsonUpload(this.files); this.value='';">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="renderArchiveMemberDropdown()">🔄 Dropdown aktualisieren</button>
+        </div>
+      </div>
+
+      <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.85rem;">
+        Importiere die alten Mitglieder samt ihrer Anwesenheiten aus den importierten Protokollen (<code>xobor_alle_mitglieder_anwesenheiten_*.json</code>), wähle einen Eintrag aus dem Dropdown aus und lege ihn bei Bedarf direkt auf ein bestehendes Mitglied zusammen.
+      </p>
+
+      <div style="display:grid; grid-template-columns: 1fr auto; gap:0.75rem; align-items:end; margin-bottom:0.85rem;">
+        <div>
+          <label for="archive-member-select">Altes Mitglied auswählen (<span id="archive-member-count">0</span> geladen)</label>
+          <select id="archive-member-select" onchange="renderSelectedArchiveMemberDetails()">
+            <option value="">-- Altes Mitglied auswählen --</option>
+          </select>
+        </div>
+        <div>
+          <button type="button" id="btn-archive-to-merge-source" class="btn btn-sm btn-secondary" onclick="useSelectedArchiveMemberAsMergeSource()">🔗 Als Quell-Mitglied wählen</button>
+        </div>
+      </div>
+
+      <div id="archive-member-attendance-box" style="background:var(--bg); border:1px solid var(--border); border-radius:var(--radius); padding:0.85rem; font-size:0.86rem; color:var(--text-muted);">
+        Bitte ein altes Mitglied aus dem Dropdown auswählen oder eine Mitglieder-JSON importieren.
+      </div>
+    </div>
+
     <!-- MITGLIEDER ZUSAMMENLEGEN & ÄHNLICHKEITSVORSCHLÄGE -->
     <div id="member-merge-card" class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">
@@ -3194,6 +3226,9 @@ function renderMembers() {
   if (typeof renderMemberMergeSection === "function") {
     renderMemberMergeSection();
   }
+  if (typeof renderArchiveMemberDropdown === "function") {
+    renderArchiveMemberDropdown();
+  }
 }
 
 async function moveMember(index, direction) {
@@ -3640,6 +3675,44 @@ async function mergeMembersByIds(sourceId, targetId) {
       currentTkInputs[targetId] = { count: sCount + tCount };
     }
     delete currentTkInputs[sourceId];
+  }
+
+  // 1b. Importierte Archiv-Anwesenheiten auf Ziel-Mitglied übertragen
+  const srcArch = source.archiveAttendance || {};
+  const srcPres = Number(srcArch.presentCount ?? source.presentCount) || 0;
+  const srcExc = Number(srcArch.excusedCount ?? source.excusedCount) || 0;
+  const srcUnexc = Number(srcArch.unexcusedCount ?? source.unexcusedCount) || 0;
+  const srcTot = Number(srcArch.totalEvents ?? source.totalEvents) || (srcPres + srcExc + srcUnexc);
+  if (srcPres + srcExc + srcUnexc + srcTot > 0 || srcArch.firstSeen || srcArch.lastSeen) {
+    const tgtArch = target.archiveAttendance || {
+      presentCount: Number(target.presentCount) || 0,
+      excusedCount: Number(target.excusedCount) || 0,
+      unexcusedCount: Number(target.unexcusedCount) || 0,
+      totalEvents: Number(target.totalEvents) || 0,
+      firstSeen: target.firstSeen || "",
+      lastSeen: target.lastSeen || ""
+    };
+    const mergedPres = (Number(tgtArch.presentCount) || 0) + srcPres;
+    const mergedExc = (Number(tgtArch.excusedCount) || 0) + srcExc;
+    const mergedUnexc = (Number(tgtArch.unexcusedCount) || 0) + srcUnexc;
+    const mergedTot = (Number(tgtArch.totalEvents) || 0) + srcTot;
+    const datesFirst = [tgtArch.firstSeen, srcArch.firstSeen, source.firstSeen].filter(Boolean).sort();
+    const datesLast = [tgtArch.lastSeen, srcArch.lastSeen, source.lastSeen].filter(Boolean).sort();
+    target.archiveAttendance = {
+      ...tgtArch,
+      presentCount: mergedPres,
+      excusedCount: mergedExc,
+      unexcusedCount: mergedUnexc,
+      totalEvents: mergedTot,
+      firstSeen: datesFirst.length ? datesFirst[0] : (tgtArch.firstSeen || ""),
+      lastSeen: datesLast.length ? datesLast[datesLast.length - 1] : (tgtArch.lastSeen || "")
+    };
+    target.presentCount = mergedPres;
+    target.excusedCount = mergedExc;
+    target.unexcusedCount = mergedUnexc;
+    target.totalEvents = mergedTot;
+    if (target.archiveAttendance.firstSeen) target.firstSeen = target.archiveAttendance.firstSeen;
+    if (target.archiveAttendance.lastSeen) target.lastSeen = target.archiveAttendance.lastSeen;
   }
 
   // 6. Quell-Mitglied entfernen
@@ -4508,6 +4581,232 @@ function loadXoborArchiveFiles(fileList) {
   };
 })();
 
+
+/* ============================================================================
+ * IMPORTIERTE ALTE / ARCHIV-MITGLIEDER & DROPDOWN IM MITGLIEDER-TAB
+ * ============================================================================ */
+
+function normalizeArchiveMemberRecord(raw, fallbackIdx = 0, meta = {}) {
+  const pres = Number(raw.presentCount ?? raw.archiveAttendance?.presentCount) || 0;
+  const exc = Number(raw.excusedCount ?? raw.archiveAttendance?.excusedCount) || 0;
+  const unexc = Number(raw.unexcusedCount ?? raw.archiveAttendance?.unexcusedCount) || 0;
+  const rawTot = Number(raw.totalEvents ?? raw.archiveAttendance?.totalEvents);
+  const tot = Number.isFinite(rawTot) && rawTot > 0 ? rawTot : (pres + exc + unexc);
+  const napoName = String(raw.napoName || "").trim();
+  const breName = String(raw.breName || "").trim();
+  const baseName = napoName || breName || String(raw.id || `Archiv-Mitglied ${fallbackIdx + 1}`);
+  const canon = String(
+    raw.canonKey ||
+    baseName.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss").replace(/[^a-z0-9]/g, "")
+  ).trim();
+  const id = String(raw.id || (canon ? `m_xobor_${canon}` : `m_xobor_${fallbackIdx + 1}`));
+  const firstSeen = String(raw.firstSeen ?? raw.archiveAttendance?.firstSeen ?? "");
+  const lastSeen = String(raw.lastSeen ?? raw.archiveAttendance?.lastSeen ?? "");
+
+  return {
+    id,
+    napoName: napoName || baseName,
+    breName,
+    inNapo: raw.inNapo !== undefined ? Boolean(raw.inNapo) : true,
+    inBre: raw.inBre !== undefined ? Boolean(raw.inBre) : false,
+    permExcused: Boolean(raw.permExcused),
+    permExcusedEvent: raw.permExcusedEvent || "all",
+    permExcusedUntil: raw.permExcusedUntil || "",
+    active: raw.active !== undefined ? Boolean(raw.active) : false,
+    isArchiveMember: true,
+    canonKey: canon,
+    presentCount: pres,
+    excusedCount: exc,
+    unexcusedCount: unexc,
+    totalEvents: tot,
+    firstSeen,
+    lastSeen,
+    archiveAttendance: {
+      presentCount: pres,
+      excusedCount: exc,
+      unexcusedCount: unexc,
+      totalEvents: tot,
+      firstSeen,
+      lastSeen,
+      protocolsImported: Number(meta.totalProtocols) || 0,
+      exportedAt: meta.exportedAt || ""
+    }
+  };
+}
+
+async function importArchiveMembersData(jsonObj) {
+  if (!ensureCanEdit("Das Importieren alter Mitglieder")) return;
+  const payload = (jsonObj && jsonObj.data && typeof jsonObj.data === "object" && !Array.isArray(jsonObj.data))
+    ? jsonObj.data
+    : jsonObj;
+  const list = Array.isArray(payload?.members) ? payload.members : (Array.isArray(payload) ? payload : null);
+  if (!list) {
+    alert("Ungültige JSON-Struktur: Es wurde kein 'members'-Array gefunden.");
+    return;
+  }
+
+  if (!Array.isArray(appData.members)) appData.members = [];
+  const byId = new Map(appData.members.map(m => [String(m.id), m]));
+  const byCanon = new Map(
+    appData.members
+      .filter(m => m && m.canonKey)
+      .map(m => [String(m.canonKey).toLowerCase(), m])
+  );
+
+  const meta = {
+    totalProtocols: payload?.totalProtocols ?? jsonObj?.totalProtocols ?? 0,
+    exportedAt: payload?.exportedAt ?? jsonObj?.exportedAt ?? ""
+  };
+
+  let added = 0;
+  let updated = 0;
+
+  list.forEach((raw, idx) => {
+    if (!raw || typeof raw !== "object") return;
+    const norm = normalizeArchiveMemberRecord(raw, idx, meta);
+    const existing = byId.get(norm.id) || (norm.canonKey ? byCanon.get(norm.canonKey.toLowerCase()) : null);
+
+    if (existing) {
+      existing.isArchiveMember = true;
+      if (!existing.canonKey && norm.canonKey) existing.canonKey = norm.canonKey;
+      if (!existing.napoName && norm.napoName) existing.napoName = norm.napoName;
+      if (!existing.breName && norm.breName) existing.breName = norm.breName;
+      existing.archiveAttendance = norm.archiveAttendance;
+      existing.presentCount = norm.presentCount;
+      existing.excusedCount = norm.excusedCount;
+      existing.unexcusedCount = norm.unexcusedCount;
+      existing.totalEvents = norm.totalEvents;
+      if (norm.firstSeen) existing.firstSeen = norm.firstSeen;
+      if (norm.lastSeen) existing.lastSeen = norm.lastSeen;
+      updated++;
+    } else {
+      appData.members.push(norm);
+      byId.set(norm.id, norm);
+      if (norm.canonKey) byCanon.set(norm.canonKey.toLowerCase(), norm);
+      added++;
+    }
+  });
+
+  localStorage.setItem("kk_protocol_tool_v1", JSON.stringify(appData));
+  renderMembers();
+  renderAttendanceList();
+  renderTkList();
+  if (typeof renderMemberMergeSection === "function") renderMemberMergeSection();
+  renderArchiveMemberDropdown();
+  await saveToCloud();
+  showToast(`Alte Mitglieder importiert: ${added} neu, ${updated} aktualisiert.`);
+}
+
+function handleArchiveMembersJsonUpload(fileList) {
+  const file = fileList && fileList[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async (ev) => {
+    try {
+      const parsed = JSON.parse(String(ev.target.result || "{}"));
+      await importArchiveMembersData(parsed);
+    } catch (err) {
+      alert("Fehler beim Lesen der JSON-Datei: " + (err?.message || err));
+    }
+  };
+  reader.readAsText(file, "utf-8");
+}
+
+function renderArchiveMemberDropdown() {
+  const select = document.getElementById("archive-member-select");
+  const countEl = document.getElementById("archive-member-count");
+  if (!select) return;
+
+  const prevVal = select.value;
+  const archiveMembers = (appData.members || [])
+    .filter(m => m && (m.isArchiveMember || m._fromXoborArchive || m.archiveAttendance))
+    .slice()
+    .sort((a, b) => {
+      const totA = Number(a.archiveAttendance?.totalEvents ?? a.totalEvents) || 0;
+      const totB = Number(b.archiveAttendance?.totalEvents ?? b.totalEvents) || 0;
+      if (totB !== totA) return totB - totA;
+      const nameA = String(a.napoName || a.breName || a.id || "");
+      const nameB = String(b.napoName || b.breName || b.id || "");
+      return nameA.localeCompare(nameB, "de", { sensitivity: "base" });
+    });
+
+  if (countEl) countEl.textContent = String(archiveMembers.length);
+
+  select.innerHTML = '<option value="">-- Altes Mitglied auswählen --</option>';
+  archiveMembers.forEach(m => {
+    const name = m.napoName || m.breName || m.id;
+    const pres = Number(m.archiveAttendance?.presentCount ?? m.presentCount) || 0;
+    const tot = Number(m.archiveAttendance?.totalEvents ?? m.totalEvents) || 0;
+    const opt = document.createElement("option");
+    opt.value = String(m.id);
+    opt.textContent = `${name} (${pres} Anw. / ${tot} Events)`;
+    select.appendChild(opt);
+  });
+
+  if (prevVal && archiveMembers.some(m => String(m.id) === String(prevVal))) {
+    select.value = prevVal;
+  }
+  renderSelectedArchiveMemberDetails();
+}
+
+function renderSelectedArchiveMemberDetails() {
+  const select = document.getElementById("archive-member-select");
+  const box = document.getElementById("archive-member-attendance-box");
+  if (!select || !box) return;
+
+  const selectedId = select.value;
+  if (!selectedId) {
+    box.innerHTML = "Bitte ein altes Mitglied aus dem Dropdown auswählen oder eine Mitglieder-JSON importieren.";
+    return;
+  }
+
+  const m = (appData.members || []).find(item => String(item.id) === String(selectedId));
+  if (!m) {
+    box.innerHTML = "Ausgewähltes Mitglied nicht gefunden.";
+    return;
+  }
+
+  const att = m.archiveAttendance || {};
+  const pres = Number(att.presentCount ?? m.presentCount) || 0;
+  const exc = Number(att.excusedCount ?? m.excusedCount) || 0;
+  const unexc = Number(att.unexcusedCount ?? m.unexcusedCount) || 0;
+  const tot = Number(att.totalEvents ?? m.totalEvents) || (pres + exc + unexc);
+  const firstSeen = att.firstSeen || m.firstSeen || "–";
+  const lastSeen = att.lastSeen || m.lastSeen || "–";
+  const displayName = m.napoName || m.breName || m.id;
+
+  box.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+      <div>
+        <div style="font-weight:700; color:var(--text); font-size:0.95rem;">${escapeHtml(displayName)} <span style="font-weight:400; color:var(--text-muted); font-size:0.8rem;">(${escapeHtml(String(m.id))})</span></div>
+        <div style="margin-top:0.35rem; color:var(--text);">
+          <strong>Anwesend:</strong> ${pres} &nbsp;|&nbsp;
+          <strong>Entschuldigt:</strong> ${exc} &nbsp;|&nbsp;
+          <strong>Unentschuldigt:</strong> ${unexc} &nbsp;|&nbsp;
+          <strong>Gesamt-Events:</strong> ${tot}
+        </div>
+        <div style="margin-top:0.2rem; font-size:0.8rem; color:var(--text-muted);">
+          Zeitraum in Protokollen: <strong>${escapeHtml(firstSeen)}</strong> bis <strong>${escapeHtml(lastSeen)}</strong>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function useSelectedArchiveMemberAsMergeSource() {
+  const select = document.getElementById("archive-member-select");
+  const srcSelect = document.getElementById("merge-source-select");
+  if (!select || !select.value) {
+    alert("Bitte zuerst ein altes Mitglied im Dropdown auswählen.");
+    return;
+  }
+  if (!srcSelect) return;
+  srcSelect.value = select.value;
+  srcSelect.dispatchEvent(new Event("change"));
+  document.getElementById("member-merge-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+renderArchiveMemberDropdown();
 applyAuthModeUI();
 initEditor();
 loadFromCloud(false);
