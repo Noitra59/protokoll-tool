@@ -4178,12 +4178,38 @@ async function loadXoborArchiveFiles(fileList) {
     xobor_training: "Archiv – Xobor Trainings"
   };
 
+  function isArchiveNoiseName(rawName = "") {
+    const s = String(rawName || "").replace(/\s+/g, " ").trim();
+    if (!s) return true;
+    const low = s.toLowerCase();
+    if (/^(gez\.?|gezeichnet|in summe|summe|gesamt|anmerkung(en)?|vorkommnisse|positiv|negativ|fehlend|abgemeldet|anwesend|entsatzspieler|landwehr|miliz(en)?|tambour|feldarzt|krankgesuchtet)\b/i.test(low)) return true;
+    if (/^ab\s+\d{1,2}:\d{2}\s*\)?$/i.test(low)) return true;
+    if (/^\(?ab\s+\d{1,2}:\d{2}/i.test(low) && !/[a-zäöüß]{3,}/i.test(low.replace(/^\(?ab\s+\d{1,2}:\d{2}(\s*uhr)?\s*(abgemeldet)?\s*\)?/i, ""))) return true;
+    if (/^[\d\s:()\-–—.,/]+$/.test(low)) return true;
+    return false;
+  }
+
   function getArchiveCounts(proto) {
     const att = proto?.attendance || {};
+    const countClean = (arr) => {
+      if (!Array.isArray(arr)) return 0;
+      const seen = new Set();
+      let cnt = 0;
+      arr.forEach(entry => {
+        const rawNm = typeof entry === "string" ? entry : (entry?.name || "");
+        if (isArchiveNoiseName(rawNm)) return;
+        const cleaned = xoborCleanNameEntry(rawNm);
+        const key = (entry?.memberId) || (cleaned?.canonKey) || (entry?.canonKey) || rawNm.toLowerCase().trim();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        cnt++;
+      });
+      return cnt;
+    };
     return {
-      pres: Array.isArray(att.present) ? att.present.length : 0,
-      exc: Array.isArray(att.excused) ? att.excused.length : 0,
-      unexc: Array.isArray(att.unexcused) ? att.unexcused.length : 0
+      pres: countClean(att.present),
+      exc: countClean(att.excused),
+      unexc: countClean(att.unexcused)
     };
   }
 
@@ -4342,9 +4368,10 @@ async function loadXoborArchiveFiles(fileList) {
         const p = item.proto;
         const tr = document.createElement("tr");
         if (p.isArchive) {
+          const safeTitle = String(p.title || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
           tr.innerHTML = `
             <td><strong>${p.date ? formatGermanDate(p.date) : (p.postedAt || "Archiv")}</strong></td>
-            <td>${item.eventName}${p.title ? ` <span style="color:var(--text-muted); font-size:0.8rem;">(${p.title})</span>` : ""}</td>
+            <td>${item.eventName}${safeTitle ? ` <span style="color:var(--text-muted); font-size:0.8rem;">(${safeTitle})</span>` : ""}</td>
             <td style="color:var(--success); font-weight:600;">${item.pres}</td>
             <td style="color:var(--warning);">${item.exc}</td>
             <td style="color:var(--danger);">${item.unexc}</td>
