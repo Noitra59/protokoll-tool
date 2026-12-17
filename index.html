@@ -373,7 +373,7 @@
 
   body.is-readonly input:not([type="checkbox"]):not([type="radio"]):not([type="date"]):not(#app-password-input),
   body.is-readonly textarea:not(#bbcode-output):not(#import-bbcode-input),
-  body.is-readonly select:not(#history-event-filter):not(#history-page-select):not(#tk-member-history-select):not(#tk-stats-filter):not(#tk-stats-year-filter):not(#stats-filter):not(#stats-year-filter):not(#stats-chart-type):not(#stats-chart-mode):not(#stats-display-mode):not(#stats-member-events-select):not(#stats-member-events-filter):not(#stats-member-events-status-filter):not(#stats-member-events-page-select):not(#member-list-filter):not(#merge-source-select):not(#merge-target-select) {
+  body.is-readonly select:not(#history-event-filter):not(#history-page-select):not(#tk-member-history-select):not(#tk-stats-filter):not(#tk-stats-year-filter):not(#stats-filter):not(#stats-year-filter):not(#stats-chart-type):not(#stats-chart-mode):not(#stats-display-mode):not(#stats-member-events-select):not(#stats-member-events-filter):not(#stats-member-events-status-filter):not(#stats-member-events-page-select):not(#member-list-filter):not(#members-archive-block-select):not(#merge-source-select):not(#merge-target-select) {
     pointer-events: none;
     opacity: 0.72;
   }
@@ -1115,7 +1115,15 @@
     </div>
 
     <div class="card">
-      <h2>Mitglieder verwalten</h2>
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">
+        <h2 style="border:none; margin:0; padding:0;">Mitglieder verwalten</h2>
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <label for="members-archive-block-select" style="margin:0; font-size:0.85rem;">Archivierte:</label>
+          <select id="members-archive-block-select" onchange="onMembersArchiveBlockChange(this.value)" style="width:auto; min-width:220px; padding:0.35rem 0.6rem; font-size:0.85rem;">
+            <option value="none">Ausgeblendet (nur Aktive)</option>
+          </select>
+        </div>
+      </div>
       <div style="overflow-x: auto;">
         <table>
           <thead>
@@ -3190,13 +3198,61 @@ function renderStatsChart() {
   }
 }
 
+let membersArchiveViewSelection = "none";
+
+function onMembersArchiveBlockChange(val) {
+  membersArchiveViewSelection = val || "none";
+  renderMembers();
+}
+
 function renderMembers() {
   const tbody = document.getElementById("members-table-body");
   if (!tbody) return;
   tbody.innerHTML = "";
   const tpls = getTemplates();
+  const allMembers = Array.isArray(appData.members) ? appData.members : [];
 
-  (appData.members || []).forEach((m, index) => {
+  // Aktive & archivierte Mitglieder mit ihrem echten Index in appData.members sammeln
+  const activeEntries = [];
+  const archivedEntries = [];
+  allMembers.forEach((m, index) => {
+    if (m.active !== false) activeEntries.push({ member: m, index });
+    else archivedEntries.push({ member: m, index });
+  });
+
+  // Dropdown für 50er-Blöcke aktualisieren
+  const archSelect = document.getElementById("members-archive-block-select");
+  const totalArchived = archivedEntries.length;
+  const totalBlocks = Math.ceil(totalArchived / 50);
+
+  if (archSelect) {
+    archSelect.innerHTML = `<option value="none">Ausgeblendet (nur Aktive: ${activeEntries.length})</option>`;
+    for (let b = 0; b < totalBlocks; b++) {
+      const startNum = b * 50 + 1;
+      const endNum = Math.min((b + 1) * 50, totalArchived);
+      const opt = document.createElement("option");
+      opt.value = `block_${b}`;
+      opt.textContent = `Archiv Block ${b + 1} (${startNum}–${endNum} von ${totalArchived})`;
+      archSelect.appendChild(opt);
+    }
+    if (
+      membersArchiveViewSelection !== "none" &&
+      !archSelect.querySelector(`option[value="${membersArchiveViewSelection}"]`)
+    ) {
+      membersArchiveViewSelection = "none";
+    }
+    archSelect.value = membersArchiveViewSelection;
+  }
+
+  // Anzuzeigende Zeilen bestimmen
+  let entriesToRender = activeEntries;
+  if (membersArchiveViewSelection.startsWith("block_")) {
+    const blockIdx = parseInt(membersArchiveViewSelection.replace("block_", ""), 10) || 0;
+    const startIdx = blockIdx * 50;
+    entriesToRender = activeEntries.concat(archivedEntries.slice(startIdx, startIdx + 50));
+  }
+
+  entriesToRender.forEach(({ member: m, index }) => {
     const curEv = (m.permExcusedEvent || "all").toString().trim();
     let eventOptions = `<option value="all" ${curEv.toLowerCase() === "all" ? "selected" : ""}>Alle Events</option>`;
     for (const [key, cfg] of Object.entries(tpls)) {
@@ -3209,7 +3265,7 @@ function renderMembers() {
     tr.innerHTML = `
       <td style="white-space:nowrap;">
         <button class="btn btn-sm btn-secondary" onclick="moveMember(${index}, -1)" ${index === 0 ? 'disabled style="opacity:0.3; cursor:default;"' : ''}>⬆️</button>
-        <button class="btn btn-sm btn-secondary" onclick="moveMember(${index}, 1)" ${index === appData.members.length - 1 ? 'disabled style="opacity:0.3; cursor:default;"' : ''}>⬇️</button>
+        <button class="btn btn-sm btn-secondary" onclick="moveMember(${index}, 1)" ${index === allMembers.length - 1 ? 'disabled style="opacity:0.3; cursor:default;"' : ''}>⬇️</button>
       </td>
       <td><input type="text" value="${m.napoName}" onchange="updateMember('${m.id}', 'napoName', this.value)" style="padding:0.4rem 0.6rem; width:100%;"></td>
       <td><input type="text" value="${m.breName}" onchange="updateMember('${m.id}', 'breName', this.value)" style="padding:0.4rem 0.6rem; width:100%;"></td>
